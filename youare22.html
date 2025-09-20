@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Magazine Viewer — Full-Bleed, True Spread Ratio</title>
+
+<!-- Preload cover so it's fetched before JS attaches -->
+<link rel="preload" as="image" href="assets/Cover.png">
+
+<style>
+  :root{
+    --thumbs-h:96px;                 /* thumbnail strip height */
+    --book-vh:88dvh;                 /* overall book area height; tweak to make bigger/smaller */
+    --book-max-w:1800px;             /* max width cap */
+    --book-shadow:0 22px 60px rgba(0,0,0,.16), 0 8px 25px rgba(255,107,157,.12);
+    --pink:#ff6b9d;
+
+    /* Arrows (outside the book) */
+    --arrow-size: 80px;
+    --arrow-font: 36px;
+    --arrow-gap: 24px;               /* how far OUTSIDE the book edge arrows sit */
+
+    /* Page indicator (smaller) */
+    --pill-font: 1.3rem;
+    --pill-pad-v: 0.35rem;
+    --pill-pad-h: 0.9rem;
+  }
+
+  *,*::before,*::after{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif;background: linear-gradient(to bottom, #ffeaf5, #ffd6e8);;color:#1a1a1a;overflow-x:hidden}
+
+  .viewport{min-height:100dvh; display:grid; grid-template-rows: 1fr auto; gap:.35rem; padding:0}
+  .book-area{position:relative; display:grid; place-items:center}
+
+  /* Frame owns the height; book fills it */
+  .book-frame{
+    position:relative;
+    width:min(100vw, var(--book-max-w));
+    height:calc(var(--book-vh) - var(--thumbs-h) - .35rem);
+    display:grid; place-items:center;
+    min-height:420px;
+    overflow:visible; /* allow arrows outside the book */
+  }
+
+  /* Book fills frame height. Width derives from aspect-ratio: */
+  .book{
+    position:relative;
+    height:100%;
+    width:auto;                                   /* width derives from AR */
+    border-radius:1rem;
+    background:#fff;
+    box-shadow:var(--book-shadow);
+    overflow:hidden;
+    perspective:2000px;
+    transition:aspect-ratio .3s ease;
+  }
+  .book.single{ aspect-ratio: 3 / 4; }           /* single page ratio */
+  .book.spread{ aspect-ratio: 3 / 2; }           /* spread is exactly double width */
+
+  /* Layout grids fill the book and stretch children */
+  .spread-grid,
+  .single-grid{
+    position:absolute; inset:0;
+    display:grid;
+  }
+  .spread-grid{ grid-template-columns: 1fr 1fr; }
+
+  .page{
+    position:relative;
+    overflow:hidden;
+    background:#000; /* black so any uncovered edge isn't jarring on videos */
+    transform-style:preserve-3d; 
+    backface-visibility:hidden;
+    -webkit-backface-visibility:hidden;
+    height:100%;
+    z-index:1;
+  }
+  .page.left{border-right:1px solid rgba(255,255,255,.06)}
+
+  .page-inner{
+    position:absolute; inset:0;
+    display:flex; align-items:center; justify-content:center;
+    transform: translateZ(0);
+  }
+
+  /* FULL-BLEED media: always cover the page (may crop) */
+  .page img,
+  .page video{
+    width:100%; height:100%;
+    object-fit:cover;                 /* fill page; crop if needed */
+    object-position:center;
+    border:0; background:#000; display:block;
+    transform: translateZ(0);
+    transition: transform .25s ease;
+  }
+  .book:not(.animating) .page:hover img,
+  .book:not(.animating) .page:hover video{ transform:scale(1.012) }
+
+  .overlay{
+    position:absolute; inset:0; display:grid; place-items:center;
+    background:rgba(255,255,255,.8);
+    backdrop-filter:blur(6px); z-index:10; color:#444; font-size:.9rem
+  }
+  .overlay.hidden{display:none}
+
+  /* Flip keyframes (simple & smooth) */
+  @keyframes flipNext{
+    0%{ transform:rotateY(-90deg); opacity:.2; z-index:10 }
+    50%{ transform:rotateY(-45deg); opacity:.6; z-index:10 }
+    100%{ transform:rotateY(0); opacity:1; z-index:10 }
+  }
+  @keyframes flipPrev{
+    0%{ transform:rotateY(90deg); opacity:.2; z-index:10 }
+    50%{ transform:rotateY(45deg); opacity:.6; z-index:10 }
+    100%{ transform:rotateY(0); opacity:1; z-index:10 }
+  }
+
+  /* Arrows — outside the book at a tidy gap */
+  .edge-arrow{
+    position:absolute; top:50%;
+    z-index:30; width:var(--arrow-size); height:var(--arrow-size); border-radius:50%;
+    border:1px solid #ffd1db; background:rgba(255,255,255,.96); backdrop-filter:blur(12px);
+    display:grid; place-items:center; cursor:pointer; color:#111; font-size:var(--arrow-font);
+    box-shadow:0 10px 28px rgba(0,0,0,.12)
+  }
+  .edge-arrow.left {
+    left: 0; /* anchor at book edge */
+    transform: translateX(calc(-100% - var(--arrow-gap))) translateY(-50%);
+  }
+  .edge-arrow.right {
+    right: 0; /* anchor at book edge */
+    transform: translateX(calc(100% + var(--arrow-gap))) translateY(-50%);
+  }
+  .edge-arrow:hover{background:#fff; scale:1.06}
+  .edge-arrow[disabled]{opacity:.4; cursor:not-allowed}
+
+  /* Page indicator — smaller */
+  .page-indicator{
+    position:absolute; left:50%; transform:translateX(-50%);
+    bottom:.5rem; z-index:20;
+    background:rgba(0,0,0,.7); color:#fff;
+    font-size:var(--pill-font);
+    padding:var(--pill-pad-v) var(--pill-pad-h);
+    border-radius:999px; letter-spacing:.02em;
+  }
+
+  /* Thumbnails */
+  .thumbs-wrap{
+    height:var(--thumbs-h); display:grid; place-items:center;
+    padding:.2rem; width:min(100vw, var(--book-max-w)); margin:0 auto;
+  }
+  .thumbs{
+    display:grid; grid-auto-flow:column; gap:.6rem;
+    width:100%;
+    padding:.6rem .8rem; border:1px solid #ffd1db; border-radius:.9rem;
+    background:#fff; box-shadow:0 10px 35px rgba(0,0,0,.15);
+    overflow-x:auto; scrollbar-width:none
+  }
+  .thumbs::-webkit-scrollbar{display:none}
+  .thumbs img{width:104px; height:140px; object-fit:cover; border-radius:.6rem; border:1px solid #ffd1db;}
+  .thumbs img.active{outline:2px solid var(--pink); outline-offset:2px}
+
+  /* Animation states */
+  .book.animating .page { pointer-events: none; }
+  .book.single .page.anim-enter-next { animation: flipNext .7s cubic-bezier(.25,.46,.45,.94) forwards; }
+  .book.single .page.anim-enter-prev { animation: flipPrev .7s cubic-bezier(.25,.46,.45,.94) forwards; }
+  .book.spread .page.left.anim-enter-next  { transform-origin:right center; animation: flipNext .6s cubic-bezier(.25,.46,.45,.94) forwards; }
+  .book.spread .page.right.anim-enter-next { transform-origin:left  center; animation: flipNext .6s cubic-bezier(.25,.46,.45,.94) .1s forwards; }
+  .book.spread .page.left.anim-enter-prev  { transform-origin:right center; animation: flipPrev .6s cubic-bezier(.25,.46,.45,.94) .1s forwards; }
+  .book.spread .page.right.anim-enter-prev { transform-origin:left  center; animation: flipPrev .6s cubic-bezier(.25,.46,.45,.94) forwards; }
+
+  @media (prefers-reduced-motion: reduce){
+    .book *, .book *::before, .book *::after { animation:none !important; transition:none !important; }
+  }
+
+  /* Compositing guards */
+  .page, .page-inner, .page img, .page video{ transform: translateZ(0); will-change: transform; }
+  .book.single .page.single { transform: translateZ(0.1px); } /* tiny nudge for some GPUs */
+</style>
+</head>
+<body>
+  <div class="viewport">
+    <section class="book-area">
+      <div class="book-frame">
+        <div id="book" class="book single" role="region" aria-label="Magazine viewer"></div>
+        <div class="page-indicator" id="pageIndicator" aria-live="polite">1 of 22</div>
+        <button class="edge-arrow left"  id="arrowLeft"  aria-label="Previous page">⟨</button>
+        <button class="edge-arrow right" id="arrowRight" aria-label="Next page">⟩</button>
+      </div>
+    </section>
+    <section class="thumbs-wrap"><div class="thumbs" id="thumbs"></div></section>
+  </div>
+
+  <script>
+    const pages = [
+      { type:'image', src:'assets/Cover.png', alt:'Cover', eager:true },
+      { type:'image', src:'assets/page-01.jpg', alt:'Page 2' },
+      { type:'image', src:'assets/page-02.jpg', alt:'Page 3' },
+      { type:'video', src:'assets/page-03.mp4', poster:'assets/page-03.jpg' },
+      { type:'image', src:'assets/page-04.jpg', alt:'Page 5' },
+      { type:'image', src:'assets/page-05.jpg', alt:'Page 6' },
+      { type:'video', src:'assets/page-06.mp4', poster:'assets/page-06.jpg' },
+      { type:'image', src:'assets/page-07.jpg', alt:'Page 8' },
+      { type:'image', src:'assets/page-08.jpg', alt:'Page 9' },
+      { type:'video', src:'assets/page-09.mp4', poster:'assets/page-09.jpg' },
+      { type:'image', src:'assets/page-10.jpg', alt:'Page 11' },
+      { type:'image', src:'assets/page-11.jpg', alt:'Page 12' },
+      {type:'video', src:'assets/page-12.mp4', poster:'assets/page-12.jpg' },
+      { type:'image', src:'assets/page-13.jpg', alt:'Page 14' },
+      { type:'image', src:'assets/page-14.jpg', alt:'Page 15' },
+      { type:'video', src:'assets/page-15.mp4', poster:'assets/page-15.jpg' },
+      { type:'image', src:'assets/page-16.jpg', alt:'Page 17' },
+      { type:'image', src:'assets/page-17.jpg', alt:'Page 18' },
+      { type:'image', src:'assets/page-18.jpg', alt:'Page 19' },
+      { type:'image', src:'assets/page-19.jpg', alt:'Page 20' },
+      { type:'image', src:'assets/page-20.jpg', alt:'Page 21' },
+      { type:'image', src:'assets/back.jpg', alt:'Back cover' }
+    ];
+
+    const book = document.getElementById('book');
+    const thumbs = document.getElementById('thumbs');
+    const pageIndicator = document.getElementById('pageIndicator');
+    const arrowLeft  = document.getElementById('arrowLeft');
+    const arrowRight = document.getElementById('arrowRight');
+
+    let current = 0;
+    let isAnimating = false;
+
+    const isCover = () => current === 0;
+    const isBack = () => current === pages.length - 1;
+    const useSpread = () => !isCover() && !isBack();
+
+    function createMediaElement(p){
+      if (p.type === 'video') {
+        const v = document.createElement('video');
+        v.src = p.src; if (p.poster) v.poster = p.poster;
+        v.preload='metadata'; v.playsInline=true; v.muted=true; v.loop=true; v.autoplay=true;
+        v.style.width='100%'; v.style.height='100%'; v.style.objectFit='cover'; v.style.objectPosition='center';
+        return v;
+      } else {
+        const img = document.createElement('img');
+        img.src = p.src; img.alt = p.alt || '';
+        img.style.width='100%'; img.style.height='100%'; img.style.objectFit='cover'; img.style.objectPosition='center';
+        img.style.display='block'; img.decoding='async';
+        if (p.eager){ img.loading='eager'; img.fetchPriority='high'; }
+        img.addEventListener('error', ()=>{ console.error('Failed to load:', p.src); img.alt='⚠️ '+(p.src.split('/').pop()||'image'); img.style.background='#111'; });
+        return img;
+      }
+    }
+
+    function makeOverlay(text='Loading…'){ const o=document.createElement('div'); o.className='overlay'; o.textContent=text; return o; }
+
+    function makeSingle(i){
+      const container=document.createElement('div'); container.className='single-grid';
+      const page=document.createElement('div'); page.className='page single';
+      const inner=document.createElement('div'); inner.className='page-inner';
+      const media=createMediaElement(pages[i]); const ov=makeOverlay();
+      const hide=()=>ov.classList.add('hidden');
+      if (media.tagName==='IMG'){ if(media.complete && media.naturalWidth>0) hide(); else media.addEventListener('load', hide, {once:true}); setTimeout(hide,800); }
+      else { media.addEventListener('canplay', hide, {once:true}); setTimeout(hide,1200); }
+      inner.appendChild(media); page.appendChild(inner); page.appendChild(ov); container.appendChild(page);
+      return {container, page};
+    }
+
+    function makeSpread(L,R){
+      const container=document.createElement('div'); container.className='spread-grid';
+      const left=document.createElement('div'); left.className='page left';
+      const right=document.createElement('div'); right.className='page right';
+      const inL=document.createElement('div'); inL.className='page-inner';
+      const inR=document.createElement('div'); inR.className='page-inner';
+      const mL=createMediaElement(pages[L]); const ovL=makeOverlay();
+      const mR=createMediaElement(pages[R]); const ovR=makeOverlay();
+      inL.appendChild(mL); left.appendChild(inL); left.appendChild(ovL);
+      inR.appendChild(mR); right.appendChild(inR); right.appendChild(ovR);
+      [{media:mL,ov:ovL},{media:mR,ov:ovR}].forEach(({media,ov})=>{
+        const hide=()=>ov.classList.add('hidden');
+        if (media.tagName==='IMG'){ if(media.complete && media.naturalWidth>0) hide(); else media.addEventListener('load', hide, {once:true}); setTimeout(hide,800); }
+        else { media.addEventListener('canplay', hide, {once:true}); setTimeout(hide,1200); }
+      });
+      container.appendChild(left); container.appendChild(right);
+      return {container,left,right};
+    }
+
+    function clearBook(){ book.innerHTML=''; document.querySelectorAll('video').forEach(v=>v.pause()); }
+
+    function normalizeForSpread(){ if (useSpread() && current%2===0) current=Math.max(1,current-1); }
+
+    function render(direction=null){
+      if(isAnimating) return;
+      normalizeForSpread();
+      clearBook();
+
+      const spread = useSpread();
+      book.className = `book ${spread ? 'spread' : 'single'}`;
+
+      let layout;
+      if (spread){ const L=current, R=Math.min(current+1, pages.length-1); layout=makeSpread(L,R); }
+      else { layout=makeSingle(current); }
+
+      book.appendChild(layout.container);
+
+      // Animate if moving
+      if (direction){
+        isAnimating = true; book.classList.add('animating');
+        if (spread){ layout.left?.classList.add(`anim-enter-${direction}`); layout.right?.classList.add(`anim-enter-${direction}`); }
+        else{ layout.page?.classList.add(`anim-enter-${direction}`); }
+        setTimeout(()=>{ isAnimating=false; book.classList.remove('animating');
+          book.querySelectorAll('.page').forEach(p=>p.classList.remove('anim-enter-next','anim-enter-prev'));
+        }, 800);
+      }
+
+      queueMicrotask(()=> book.querySelectorAll('video').forEach(v=>v.play().catch(()=>{})));
+
+      // UI
+      arrowLeft.disabled  = current===0;
+      arrowRight.disabled = current>=pages.length-1;
+      pageIndicator.textContent = `${current+1} of ${pages.length}`;
+      thumbs.querySelectorAll('img').forEach((img,i)=>img.classList.toggle('active', i===current));
+      thumbs.querySelector('img.active')?.scrollIntoView({ inline:'center', block:'nearest', behavior:'smooth' });
+    }
+
+    function next(){ if (current>=pages.length-1 || isAnimating) return; current = useSpread()? Math.min(current+2,pages.length-1) : current+1; render('next'); }
+    function prev(){ if (current<=0 || isAnimating) return; current = useSpread()? Math.max(current-2,0) : current-1; render('prev'); }
+
+    function goto(i){ if (i===current || isAnimating) return; const dir = i>current?'next':'prev'; current=i; render(dir); }
+
+    function buildThumbs(){
+      thumbs.innerHTML='';
+      pages.forEach((p,i)=>{
+        const btn=document.createElement('button');
+        btn.setAttribute('aria-label',`Go to page ${i+1}`);
+        const img=document.createElement('img');
+        img.src = p.type==='video' ? (p.poster||p.src) : p.src;
+        img.alt = `Thumbnail ${i+1}`;
+        img.addEventListener('error', ()=>{ img.style.background='#f0f0f0'; img.alt='⚠️'; });
+        btn.appendChild(img);
+        btn.addEventListener('click', ()=>goto(i));
+        thumbs.appendChild(btn);
+      });
+    }
+
+    arrowLeft.addEventListener('click', prev);
+    arrowRight.addEventListener('click', next);
+    document.addEventListener('keydown', e=>{ if(e.key==='ArrowRight') next(); if(e.key==='ArrowLeft') prev(); });
+
+    // Touch
+    let touchStartX=null;
+    book.addEventListener('touchstart', e=>{ touchStartX = e.touches[0].clientX; }, {passive:true});
+    book.addEventListener('touchend', e=>{
+      if(touchStartX==null) return;
+      const diff = touchStartX - e.changedTouches[0].clientX;
+      if(Math.abs(diff) > 50){ diff>0 ? next() : prev(); }
+      touchStartX=null;
+    });
+
+    // Init
+    function init(){
+      const p=new URLSearchParams(location.search).get('p');
+      if (p){ const n=Math.max(1, Math.min(pages.length, parseInt(p,10))); current=n-1; }
+      buildThumbs();
+      render();
+    }
+    if (document.readyState==='loading') document.addEventListener('DOMContentLoaded', init); else init();
+  </script>
+</body>
+</html>
